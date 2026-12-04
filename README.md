@@ -1,352 +1,512 @@
-# Fire TV Remote (Web)
+# Fire TV Remote
 
-A modern web application that mimics an Amazon Fire TV remote and sends commands via ADB from your server. Features a responsive design with directional pad, app launcher buttons, and comprehensive device management.
+A desktop-first Fire TV remote built with Electron, Express, and a hybrid Fire TV transport layer.
 
-## Prerequisites
+It gives you:
+- a full Fire TV remote layout with D-pad, playback, volume, power, home, menu, and back
+- HTTPS-first remote control with seamless ADB fallback where needed
+- explicit text send with a compose box and a dedicated `Send Text` button
+- HTTPS pairing with persisted client tokens for saved devices
+- a persistent saved-device manager with named Fire TV targets and a launch default
+- a dynamic Quick Launch grid built from the apps actually installed on your Fire TV, including sideloaded apps
+- APK sideloading through ADB when remote-style features are already working over HTTPS
+- a packaged macOS app + DMG build flow
 
+Additional protocol documentation:
+- [`docs/FIRETV_HTTPS_PROTOCOL.md`](/Users/arinaggarwal/Documents/Software%20Dev/FireStickRemote/docs/FIRETV_HTTPS_PROTOCOL.md) for the reverse-engineered Fire TV HTTPS remote protocol, pairing flow, endpoint behavior, and transport quirks discovered during development
+
+## What It Is
+
+The app runs in an Electron window, not just a browser tab.
+
+Inside the desktop app:
+- Electron starts a private local Express server
+- the frontend talks to that server over localhost
+- the server prefers the Fire TV HTTPS remote API on port `8080`
+- the server keeps ADB available for sideloading, app-launch fallback, and unsupported operations
+
+The same Express server can still be run by itself for local development or server-style deployment, but the primary workflow is now the desktop app.
+
+## How HTTPS Control Works
+
+The app does not treat Fire TV connectivity as a single on/off switch.
+
+Instead, each connection is evaluated as a session with:
+- HTTPS reachability on port `8080`
+- whether the Fire TV TLS endpoint is responding
+- whether the device already has a saved client token
+- whether pairing is required
+- whether ADB is installed locally
+- whether ADB is currently connected to that Fire TV
+- per-feature capability routing for remote control, text, app discovery, launching, and sideloading
+
+### Fire TV HTTPS remote summary
+
+Fire TV exposes a local HTTPS control service on:
+
+```text
+https://<firetv-ip>:8080
+```
+
+Important behavior:
+- port `8080` is HTTPS-only
+- plain HTTP probing to `8080` is not a valid check
+- the service expects a static API key header
+- authenticated control also requires a per-device client token
+- that client token is obtained by pairing once on the TV and then persisted with the saved device
+
+The reverse-engineered details live in:
+- [`docs/FIRETV_HTTPS_PROTOCOL.md`](/Users/arinaggarwal/Documents/Software%20Dev/FireStickRemote/docs/FIRETV_HTTPS_PROTOCOL.md)
+
+### What the app does on connect
+
+When you press `Connect`, the backend:
+1. normalizes the host you entered
+2. tries the Fire TV HTTPS remote service first
+3. checks whether the saved device already has a valid client token
+4. derives a capability map for remote control, text input, app listing, app launch, sideloading, and swipe support
+5. keeps ADB available as a fallback for the features HTTPS cannot fully cover
+
+If the Fire TV is reachable over HTTPS but does not yet trust this app, the UI shows the pairing panel instead of a generic failure.
+
+### Pair once, then reuse the token
+
+The first-time pairing flow is:
+1. connect to the Fire TV by IP
+2. request a PIN on the TV with `POST /api/pair/display`
+3. enter the PIN shown on the TV
+4. verify it with `POST /api/pair/verify`
+5. persist the returned `x-client-token` with that saved device
+
+After that, the app can reuse the token automatically for future HTTPS sessions against the same saved Fire TV entry.
+
+### Feature routing
+
+The backend chooses transports by capability, not by forcing one transport globally.
+
+Current routing defaults:
+- remote controls: HTTPS first, ADB fallback
+- text input: HTTPS first, ADB fallback
+- installed app discovery: HTTPS first, ADB fallback and merge
+- app launch: ADB-backed path
+- APK sideloading: ADB only
+- swipe: ADB only
+
+That means the app can still be useful even when one transport is partially degraded.
+
+## Requirements
+
+- macOS
 - Node.js 18+
-- ADB installed on the server and in PATH
-  - Optionally set `ADB_PATH` if `adb` is not in PATH
-- Fire TV with ADB debugging enabled
-  - Settings -> My Fire TV -> Developer options -> ADB debugging: ON
-  - Note the device IP. Default ADB TCP port is 5555.
+- A Fire TV reachable over HTTPS on port `8080`
+- ADB installed if you want sideloading or ADB fallback features
 
-## Quick Setup
+The app tries several common ADB locations automatically, including:
+- `/opt/homebrew/bin/adb`
+- `/usr/local/bin/adb`
+- Android SDK `platform-tools`
+
+You can also force a specific binary with:
 
 ```bash
-cd "/home/username/FireTV Remote"
+ADB_PATH=/absolute/path/to/adb
+```
+
+## Fire TV Setup
+
+On the Fire TV:
+
+1. Open `Settings -> My Fire TV -> Developer options`
+2. Make sure you know the device IP address
+3. Turn on `ADB debugging` if you want sideloading or ADB fallback
+4. Be ready to pair the app the first time if no HTTPS client token has been saved yet
+
+## Install
+
+```bash
 npm install
-npm run start
-# or for development (same, just different NODE_ENV)
+```
+
+## Run
+
+### Desktop dev mode
+
+```bash
+npm run desktop
+```
+
+This launches the Electron desktop app directly.
+
+### Standalone server mode
+
+```bash
 npm run dev
 ```
 
-The server listens on http://localhost:9090 by default.
-
-## Device Configuration
-
-### Multiple Device Profiles
-
-The application supports multiple Fire TV devices through a configuration file (`config.yml`):
-
-```yaml
-devices:
-  - name: "Living Room Fire TV"
-    host: "192.168.1.65"
-    port: 5555
-    default: true
-  - name: "Bedroom Fire TV"
-    host: "192.168.1.66"
-    port: 5555
-    default: false
-```
-
-### Environment Variables
-
-You can persist default settings via environment variables:
+or
 
 ```bash
-FIRETV_HOST=192.168.1.65:5555
-PORT=9090
-NODE_ENV=production
+npm run start
 ```
 
-### Connection Process
+By default the standalone server listens on:
 
-1. **Select Device**: Choose from configured devices in the dropdown
-2. **Manual Entry**: Select "Manual" to enter any IP:PORT directly
-3. **Connect**: Click "Connect" to establish ADB connection
-4. **Pairing**: On first connection, accept the ADB pairing prompt on your Fire TV
-5. **Status**: Connection status is indicated by the colored indicator:
-   - 🔴 Red: Disconnected
-   - 🟡 Yellow: Connecting
-   - 🟢 Green: Connected
+```text
+http://localhost:9090
+```
 
-### Manual IP:PORT Entry
+## Package a macOS App
 
-For quick connections to any Fire TV device without configuration:
-
-1. **Select "Manual"** from the device dropdown
-2. **Controls expand** to their own line below the header
-3. **Enter IP:PORT** (e.g., `192.168.1.100:5555`)
-4. **Click Connect** to establish connection
-
-**Layout Behavior:**
-
-- **Manual Mode**: Device controls move to dedicated line with dropdown, input field, and connect button
-- **Profile Mode**: Controls return to compact header layout
-- **Seamless Switching**: Layout adapts automatically based on selection
-
-## API Endpoints
-
-- `POST /api/connect` → `adb connect <host>`
-- `POST /api/disconnect` → `adb disconnect`
-- `POST /api/pair { host, code }` → `adb pair <host> <code>`
-- `POST /api/key { code }` → `adb shell input keyevent <code>`
-- `POST /api/text { text }` → `adb shell input text <encoded>` (space → %s)
-- `POST /api/swipe { x1,y1,x2,y2,durationMs }` → touch swipe
-- `POST /api/app { app, package }` → `adb shell monkey -p <package> -c <category> 1`
-
-### Common Key Codes
-
-- **Navigation**: Dpad Up 19, Down 20, Left 21, Right 22, Center/OK 23
-- **System**: Back 4, Home 3, Power/Wake 224
-- **Media**: Play/Pause 85, Next 87, Previous/Rev 88/90 (varies)
-- **Volume**: Up 24, Down 25, Mute 164
-
-## App Launching
-
-### Pre-configured Apps
-
-The application includes buttons for popular streaming services:
-
-- **Amazon Prime Video**: `com.amazon.firebat` (uses LEANBACK_LAUNCHER)
-- **Netflix**: `com.netflix.ninja`
-- **YouTube TV**: `com.amazon.firetv.youtube.tv`
-- **Hulu**: `com.hulu.plus`
-
-### Finding App Package Names
-
-To add new apps or troubleshoot existing ones:
-
-1. **List all packages**:
-
-   ```bash
-   adb shell pm list packages
-   ```
-
-2. **Search for specific apps**:
-
-   ```bash
-   adb shell pm list packages | grep -i netflix
-   adb shell pm list packages | grep -i prime
-   adb shell pm list packages | grep -i youtube
-   ```
-
-3. **Find currently running app**:
-   ```bash
-   adb shell dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'
-   ```
-
-### Testing App Launch Commands
-
-Test app launches manually before adding to the application:
+To build a fresh drag-to-Applications DMG and the ZIP archive used by macOS in-app updates:
 
 ```bash
-# Standard apps (most third-party apps)
-adb shell monkey -p com.netflix.ninja -c android.intent.category.LAUNCHER 1
-
-# Fire TV native apps (may require LEANBACK_LAUNCHER)
-adb shell monkey -p com.amazon.firebat -c android.intent.category.LEANBACK_LAUNCHER 1
+npm run desktop:package
 ```
 
-### Troubleshooting App Launches
+This command:
+- deletes the previous `dist/` output first
+- builds a real macOS `.app`
+- creates a DMG and an updater ZIP for the current Mac architecture
 
-- **App doesn't launch**: Check if package name is correct
-- **Wrong launcher category**: Try `LEANBACK_LAUNCHER` instead of `LAUNCHER`
-- **Permission denied**: Ensure ADB debugging is enabled
-- **App not found**: Verify the app is installed on the Fire TV
+Release packaging, signing requirements, verification, and the first-upgrade path are documented in [`docs/DESKTOP_UPDATES.md`](docs/DESKTOP_UPDATES.md).
 
-## Systemd Service Setup
+In-app installation requires a Developer ID signed app in a writable Applications folder. Development runs can check for releases but cannot install them.
 
-### Install as System Service
+## Persistence
 
-1. **Copy service file**:
+The app keeps user data outside the packaged app bundle.
 
-   ```bash
-   sudo cp "firetv-remote.service" /etc/systemd/system/
-   sudo systemctl daemon-reload
-   ```
+### Desktop app data
 
-2. **Enable and start**:
+When running through Electron, app data is stored under:
 
-   ```bash
-   sudo systemctl enable firetv-remote
-   sudo systemctl start firetv-remote
-   ```
-
-3. **Verify status**:
-   ```bash
-   sudo systemctl status firetv-remote
-   ```
-
-### Service Management Commands
-
-```bash
-# Start/Stop/Restart
-sudo systemctl start firetv-remote
-sudo systemctl stop firetv-remote
-sudo systemctl restart firetv-remote
-
-# Check status and logs
-sudo systemctl status firetv-remote
-sudo journalctl -u firetv-remote -f
-
-# Disable auto-start
-sudo systemctl disable firetv-remote
+```text
+~/Library/Application Support/Fire TV Remote
 ```
 
-### Service Configuration
+That means your data survives:
+- rebuilding the DMG
+- reinstalling the app
+- dragging a new `.app` into Applications
 
-The service file (`firetv-remote.service`) includes:
+### Saved devices
 
-- Auto-restart on failure
-- Runs as your user (not root)
-- Waits for network before starting
-- Logs to systemd journal
-- Production environment settings
+Saved devices are persisted in:
 
-## ADB Troubleshooting
-
-### Connection Issues
-
-1. **Verify Fire TV ADB is enabled**:
-
-   - Settings → My Fire TV → Developer options → ADB debugging: ON
-
-2. **Check network connectivity**:
-
-   ```bash
-   ping 192.168.1.65
-   telnet 192.168.1.65 5555
-   ```
-
-3. **List connected devices**:
-
-   ```bash
-   adb devices
-   ```
-
-4. **Manual connection test**:
-   ```bash
-   adb connect 192.168.1.65:5555
-   adb shell echo "test"
-   ```
-
-### Common ADB Issues
-
-- **"device unauthorized"**: Accept pairing prompt on Fire TV
-- **"connection refused"**: Check if ADB debugging is enabled
-- **"no devices found"**: Verify IP address and port
-- **"command not found"**: Ensure ADB is installed and in PATH
-
-### Fire TV Specific Issues
-
-- **Apps from Unknown Sources**: Some Fire TVs require this setting enabled once
-- **Developer Options**: May need to be enabled multiple times
-- **Network Restrictions**: Ensure Fire TV and server are on same network
-- **Firewall**: Check if port 5555 is blocked
-
-## Security Considerations
-
-- **Network Security**: This app executes ADB commands server-side. Host only on trusted networks/VPN
-- **Access Control**: Consider binding to a private interface or behind auth/reverse proxy if exposed
-- **ADB Security**: ADB connections are not encrypted by default
-- **Firewall**: Restrict access to port 9090 (web interface) and 5555 (ADB)
-
-## Deployment Options
-
-### Home Server with VPN
-
-1. **Run on home server** with static local IP
-2. **Expose via VPN** so your phone can access the web UI
-3. **Ensure connectivity** between server and Fire TV on port 5555
-
-### Docker Deployment
-
-```dockerfile
-FROM node:18-alpine
-WORKDIR /app
-COPY package*.json ./
-RUN npm install --production
-COPY . .
-EXPOSE 9090
-CMD ["npm", "start"]
+```text
+devices.json
 ```
 
-### Reverse Proxy (Nginx)
+In Electron, that file lives under the Application Support folder above.
 
-```nginx
-server {
-    listen 80;
-    server_name firetv.yourdomain.com;
+Each saved device can now keep:
+- the user-facing host you entered
+- a derived ADB host
+- the Fire TV HTTPS client token
+- whether it is the default device for launch-time auto-connect
+- last-known capabilities and connection diagnostics
 
-    location / {
-        proxy_pass http://localhost:9090;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-    }
+The persisted JSON store now keeps both the saved device list and a `defaultDeviceId`.
+
+### Default saved device
+
+From the Saved Devices modal, you can mark one Fire TV as the default device.
+
+On launch, the app will:
+1. load saved devices
+2. find the saved entry marked as default
+3. load its host into the connection field
+4. immediately attempt a connection once
+
+If no default device is set, startup behaves normally and waits for manual connection.
+
+### Quick Launch selections
+
+Quick Launch selections are stored in the app’s browser storage inside the Electron user-data directory, so they also survive rebuilds and reinstallations.
+
+### Legacy config seeding
+
+If a legacy [`config.yml`](/Users/arinaggarwal/Documents/Software Dev/FireStickRemote/config.yml) exists, the server can use it as a one-time seed source for saved devices. Ongoing edits happen in persisted app data, not in `config.yml`.
+
+## Main Features
+
+### Saved device manager
+
+The app uses a popup saved-device manager instead of always showing device configuration on the main screen.
+
+You can:
+- add a Fire TV by name
+- edit saved devices
+- delete saved devices
+- set or clear a default device for launch-time auto-connect
+- load a device into the connection field
+- connect directly from the saved-device modal
+
+### Full remote controls
+
+The remote includes:
+- `power`
+- `home`
+- `back`
+- `menu`
+- `dpad_up`
+- `dpad_down`
+- `dpad_left`
+- `dpad_right`
+- `select`
+- `play_pause`
+- `rewind`
+- `fast_forward`
+- `volume_up`
+- `volume_down`
+- `mute`
+
+The frontend now speaks in semantic actions. The backend chooses the best transport automatically.
+
+For the verified HTTPS media subset, the backend maps:
+- `play_pause` -> `POST /v1/media?action=play`
+- `rewind` -> `POST /v1/media?action=scan` with `{ "direction": "backward", "durationInSeconds": "10", "speed": "1" }`
+- `fast_forward` -> `POST /v1/media?action=scan` with `{ "direction": "forward", "durationInSeconds": "10", "speed": "1" }`
+
+### Text sending
+
+Text is only sent when you press `Send Text`.
+
+The backend prefers Fire TV HTTPS text input first, then falls back to ADB if HTTPS text is unavailable or the Fire TV keyboard is not active.
+
+The text panel also includes a `Backspace` button. On Fire TV that is mapped to the rewind key code:
+
+```text
+89
+```
+
+### Dynamic Quick Launch
+
+Quick Launch is package-driven and user-configurable.
+
+The app:
+1. queries installed packages from the Fire TV
+2. renders a launcher grid dynamically
+3. lets you pick which installed apps should be pinned
+4. persists those pinned selections locally
+
+The edit panel includes:
+- installed-app discovery
+- search
+- selected/unselected states
+- immediate add/remove feedback
+
+The backend does not depend on hardcoded app IDs. Launching works off package names.
+
+## Hybrid Transport Behavior
+
+The backend uses a session/capability model instead of a single connected boolean.
+
+Connection checks include:
+- HTTPS reachability
+- TLS readiness
+- token presence and validity
+- pairing-required state
+- ADB availability
+- ADB connection state
+- per-feature capability and preferred transport
+
+Feature routing defaults:
+- remote controls: HTTPS first, ADB fallback
+- text input: HTTPS first, ADB fallback
+- app listing: HTTPS `appsV2` first, ADB fallback
+- app launch: ADB fallback path
+- APK sideloading: ADB only
+
+Session status labels are derived from capability state, for example:
+- `Remote ready`
+- `Pairing required`
+- `HTTPS remote unavailable, using ADB fallback`
+- `ADB available for sideloading`
+
+## Installed App Discovery
+
+The backend route is:
+
+```text
+GET /api/apps?host=HOST
+```
+
+It tries multiple discovery paths and returns:
+
+```json
+{
+  "ok": true,
+  "apps": [
+    { "id": "com.netflix.ninja", "name": "Netflix", "sourceTransport": "https" }
+  ],
+  "packages": ["com.netflix.ninja"]
 }
 ```
 
-## Development
+This allows Quick Launch to include:
+- Appstore apps
+- sideloaded apps
+- launcher-visible apps discovered from the connected Fire TV
 
-### Project Structure
+## App Launching
 
-```
-FireTV Remote/
-├── public/           # Frontend files
-│   ├── index.html   # Main HTML
-│   ├── styles.css   # Styling
-│   ├── main.js      # Frontend JavaScript
-│   └── icons/       # App logos and icons
-├── server/          # Backend files
-│   └── index.js     # Express server
-├── config.yml       # Device configuration
-└── package.json     # Dependencies
+The launch endpoint is:
+
+```text
+POST /api/app
 ```
 
-### Adding New Apps
+Payload:
 
-1. **Find package name** using ADB commands above
-2. **Test launch command** manually
-3. **Add to frontend** (`public/main.js`):
-   ```javascript
-   const APP_PACKAGES = {
-     // ... existing apps
-     newapp: "com.newapp.package",
-   };
-   ```
-4. **Add button** to HTML and style as needed
-5. **Update backend** if special launcher category needed
+```json
+{
+  "package": "com.netflix.ninja",
+  "host": "10.194.20.230:5555"
+}
+```
 
-### Customization
+Launches use:
 
-- **Styling**: Modify `public/styles.css` for visual changes
-- **Key mappings**: Update key codes in `public/main.js`
-- **Device config**: Edit `config.yml` for multiple devices
-- **Server settings**: Modify `server/index.js` for API changes
+```bash
+adb -s HOST shell monkey -p PACKAGE -c CATEGORY 1
+```
+
+Special handling remains in place for packages that need:
+
+```text
+android.intent.category.LEANBACK_LAUNCHER
+```
+
+Prime Video is the main built-in special case.
+
+## API
+
+Current backend routes:
+
+- `GET /api/devices`
+- `POST /api/devices`
+- `PUT /api/devices/:id`
+- `DELETE /api/devices/:id`
+- `POST /api/devices/:id/default`
+- `DELETE /api/devices/:id/default`
+- `GET /api/session?host=HOST`
+- `GET /api/apps?host=HOST`
+- `POST /api/connect`
+- `POST /api/disconnect`
+- `POST /api/pair/start`
+- `POST /api/pair/display`
+- `POST /api/pair/verify`
+- `POST /api/pair`
+- `POST /api/remote`
+- `POST /api/key`
+- `POST /api/text`
+- `POST /api/swipe`
+- `POST /api/app`
+- `POST /api/sideload`
+- `POST /api/adb/repair`
+
+Canonical action responses include:
+- `ok`
+- `device`
+- `session`
+- `result`
+- `error` for failures
+
+## Project Structure
+
+```text
+FireStickRemote/
+├── electron/
+│   ├── icon.icns
+│   ├── main.js
+│   └── open-built-app.js
+├── public/
+│   ├── favicon_io/
+│   ├── icons/
+│   ├── index.html
+│   ├── main.js
+│   └── styles.css
+├── server/
+│   ├── index.js
+│   ├── models/
+│   ├── sessions/
+│   ├── tests/
+│   ├── transports/
+│   └── utils/
+├── config.yml
+├── firetv-remote.service
+└── package.json
+```
+
+## Development Notes
+
+- The frontend is plain HTML/CSS/JS with no bundler.
+- The desktop shell is Electron.
+- The backend is an Express server with a hybrid HTTPS-first transport layer plus ADB fallback.
+- HTTPS requests are sent against the Fire TV service on `https://<host>:8080` with a static API key and a persisted per-device client token when available.
+- Pairing requests are intentionally handled conservatively because Fire TV pairing POSTs can be more brittle than normal remote traffic.
+- Static assets are served with no-cache headers so the desktop shell pulls fresh frontend code after changes.
+- The packaged app uses a custom rounded icon and proper app metadata (`Fire TV Remote`) instead of showing the stock Electron app name.
+- `npm test` runs unit coverage for host normalization, action mapping, capability derivation, devices-store migration, and hybrid transport selection.
 
 ## Troubleshooting
 
-### General Issues
+### `spawn adb ENOENT`
 
-- **Server won't start**: Check if port 9090 is available
-- **ADB not found**: Install Android SDK platform-tools or set `ADB_PATH`
-- **Permission denied**: Ensure user has access to ADB and project directory
-- **Service won't start**: Check systemd logs with `journalctl -u firetv-remote`
+This usually means the packaged app cannot see your shell PATH.
 
-### Fire TV Specific
+The app now checks common ADB locations automatically, but if needed you can still force it:
 
-- **Connection drops**: Fire TV may sleep; wake it up and reconnect
-- **Apps not launching**: Verify package names and launcher categories
-- **Input not working**: Check if Fire TV is responsive to physical remote
-- **Network issues**: Ensure both devices are on same subnet
+```bash
+ADB_PATH=/opt/homebrew/bin/adb npm run desktop
+```
 
-### Performance
+### Quick Launch shows no apps
 
-- **Slow response**: Check network latency between server and Fire TV
-- **High CPU**: Monitor ADB process usage
-- **Memory leaks**: Restart service periodically if needed
+Check:
 
-## Contributing
+1. the app is connected to the correct Fire TV IP
+2. pairing has completed if HTTPS app listing requires auth
+3. ADB debugging is enabled if HTTPS app listing is unavailable and fallback is needed
 
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Test thoroughly with your Fire TV
-5. Submit a pull request
+You can verify from the terminal:
 
-## License
+```bash
+adb devices -l
+adb -s 10.194.20.230:5555 shell pm list packages -3
+```
 
-This project is open source. Please ensure compliance with Amazon's terms of service when using with Fire TV devices.
+### Pairing is required every time
+
+Check:
+1. you are connecting to the same saved device entry
+2. `devices.json` is writable in the app data directory
+3. the Fire TV has not invalidated the previous client token
+4. you did not create a second saved entry for the same TV and connect through the wrong one
+
+### HTTPS connect works but some actions still use ADB
+
+That can be expected.
+
+The app does not force every feature over HTTPS just because pairing succeeded. Some features still prefer or require ADB:
+- APK sideloading
+- app launching fallback
+- swipe support
+- any temporary fallback when HTTPS behavior is incomplete for a specific Fire TV state
+
+### Packaged app opens but macOS warns about it
+
+The app is not code-signed right now. On first launch:
+
+1. Right click the app
+2. Click `Open`
+3. Confirm the prompt
+
+### Rebuilding the DMG
+
+`npm run desktop:package` removes the previous `dist/` folder first, so rebuilding replaces the old package output instead of accumulating stale DMGs.
+
+## Optional System Service
+
+The repo still includes [`firetv-remote.service`](/Users/arinaggarwal/Documents/Software Dev/FireStickRemote/firetv-remote.service) if you want to run the standalone Express server as a systemd service on a Linux box, but that is separate from the Electron desktop app workflow.

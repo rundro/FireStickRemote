@@ -3,7 +3,6 @@ node_modules/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
-package-lock.json
 yarn.lock
 
 # Environment variables
@@ -37,7 +36,9 @@ tmp/
 temp/
 *.tmp
 
+# App runtime data
+data/devices.json
+
 # Optional: Ignore config.yml if it contains sensitive device info
 # Uncomment the line below if you want to keep your device configs private
 # config.yml
-
